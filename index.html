@@ -41,7 +41,7 @@ function setConnection(label,live=false){$('connection').textContent=label;$('li
 function applyTickerArray(data){if(!Array.isArray(data))throw new Error('行情格式錯誤');let accepted=0;for(const t of data){const symbol=t.s??t.symbol;if(symbol&&symbol.endsWith('USDT')){tickers.set(symbol,{s:symbol,p:+(t.c??t.lastPrice),change:+(t.P??t.priceChangePercent),q:+(t.q??t.quoteVolume),h:+(t.h??t.highPrice),l:+(t.l??t.lowPrice),v:+(t.v??t.volume)});accepted++}}if(accepted===0&&data.length)throw new Error('行情欄位無法辨識');render();return accepted}
 async function restFallback(){if(restBusy||Date.now()-lastWsMessage<15000)return;restBusy=true;try{const r=await fetch('https://fapi.binance.com/fapi/v1/ticker/24hr',{cache:'no-store'});if(!r.ok)throw new Error('HTTP '+r.status);const data=await r.json();const count=applyTickerArray(data);if(count===0)throw new Error('REST 未回傳可用 USDT 合約');setConnection('備援行情（REST）',true)}catch(e){setConnection('行情連線失敗',false);console.warn('REST fallback failed',e)}finally{restBusy=false}}
 function connect(){clearTimeout(reconnectTimer);if(socket){socket.onclose=null;try{socket.close()}catch(e){}}setConnection('正在連接 Binance…');try{socket=new WebSocket('wss://fstream.binance.com/ws/!ticker@arr')}catch(e){setConnection('WebSocket 無法建立');reconnectTimer=setTimeout(connect,5000);return}
-socket.onopen=()=>{setConnection('WebSocket 即時連線',true);lastWsMessage=Date.now()};
+socket.onopen=()=>{lastWsMessage=0;setConnection('WebSocket 已連線，等待行情',false);restFallback()};
 socket.onmessage=e=>{try{const data=JSON.parse(e.data);applyTickerArray(data);lastWsMessage=Date.now();setConnection('WebSocket 即時連線',true)}catch(err){console.error('WebSocket data error',err)}};
 socket.onerror=()=>{setConnection('WebSocket 連線異常，切換備援',false);try{socket.close()}catch(e){}};
 socket.onclose=()=>{setConnection('WebSocket 中斷，使用備援',false);restFallback();reconnectTimer=setTimeout(connect,5000)}}
@@ -52,5 +52,5 @@ async function updateIndicators(){const candidates=[...tickers.values()].filter(
 $('refreshBtn').onclick=connect;$('search').oninput=render;$('filter').onchange=render;$('sort').onchange=render;$('clearBtn').onclick=()=>{$('search').value='';render()};
 window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();deferredPrompt=e;$('installBtn').hidden=false});$('installBtn').onclick=async()=>{if(!deferredPrompt)return;deferredPrompt.prompt();await deferredPrompt.userChoice;deferredPrompt=null;$('installBtn').hidden=true};
 if('serviceWorker'in navigator)window.addEventListener('load',()=>navigator.serviceWorker.register('./service-worker.js').catch(console.warn));
-connect();restTimer=setInterval(()=>{if(Date.now()-lastWsMessage>15000)restFallback()},15000);refreshTimer=setInterval(updateIndicators,90000);setTimeout(updateIndicators,12000);
+connect();restTimer=setInterval(()=>{if(tickers.size===0||Date.now()-lastWsMessage>10000)restFallback()},10000);refreshTimer=setInterval(updateIndicators,90000);setTimeout(updateIndicators,12000);
 </script></body></html>
