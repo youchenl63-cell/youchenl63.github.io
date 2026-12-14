@@ -48,8 +48,29 @@ socket.onclose=()=>{setConnection('WebSocket 中斷，使用備援',false);restF
 
 function score(t){const pump=Math.max(0,Math.min(100,(t.change-4)*5.2+Math.log10(Math.max(1,t.q))*2));const s=stats.get(t.s)||{};let reversal=0;if(s.rsi!=null&&s.rsi>70)reversal+=18;if(s.rsi!=null&&s.rsi<48)reversal+=12;if(s.oi!=null&&s.oi<0)reversal+=18;if(s.momentum!=null&&s.momentum<0)reversal+=22;if(s.takerRatio!=null&&s.takerRatio<0.85)reversal+=18;if(s.funding!=null&&s.funding>0.0005)reversal+=8;if(t.change>12)reversal+=8;reversal=Math.min(100,reversal);return {pump:Math.round(pump),reversal:Math.round(reversal),alert:Math.round(pump*.35+reversal*.65)}}
 function render(){const list=[...tickers.values()].filter(t=>t.change>=8);allSymbols=tickers.size;$('total').textContent=fmt(allSymbols,0);$('pumps').textContent=fmt(list.length,0);$('reversals').textContent=fmt(list.filter(t=>score(t).reversal>=45).length,0);$('updated').textContent=new Date().toLocaleTimeString('zh-TW',{hour12:false});const q=$('search').value.trim().toUpperCase(),filter=$('filter').value,sort=$('sort').value;let arr=list.filter(t=>!q||t.s.includes(q));if(filter==='watch')arr=arr.filter(t=>score(t).reversal>=45);if(filter==='pump')arr=arr.filter(t=>score(t).pump>=30);arr.sort((a,b)=>sort==='change'?b.change-a.change:sort==='volume'?b.q-a.q:score(b).alert-score(a).alert);$('shown').textContent='顯示 '+arr.length+' / '+list.length+' 個候選';$('rows').innerHTML=arr.slice(0,100).map(t=>{const s=stats.get(t.s)||{},sc=score(t),c=t.change>=0?'up':'down',cl=sc.alert>=70?'high':sc.alert>=45?'mid':'';return '<tr><td><span class="coin">'+t.s.replace('USDT','')+'</span><span class="pair">/USDT</span></td><td>'+fmt(t.p,8)+'</td><td class="'+c+'">'+(t.change>0?'+':'')+fmt(t.change)+'%</td><td>'+compact(t.q)+'</td><td>'+(s.rsi==null?'—':fmt(s.rsi,1))+'</td><td class="'+(s.oi<0?'down':'')+'">'+(s.oi==null?'—':(s.oi>0?'+':'')+fmt(s.oi)+'%')+'</td><td>'+(s.funding==null?'—':fmt(s.funding*100,4)+'%')+'</td><td>'+(s.takerRatio==null?'—':fmt(s.takerRatio,2))+'</td><td>'+sc.pump+'</td><td>'+sc.reversal+'</td><td><span class="score '+cl+'">'+sc.alert+'</span></td></tr>'}).join('')||'<tr><td colspan="11" class="empty">'+(tickers.size===0?'尚未取得行情資料，請確認網路或稍後重試。':'目前沒有 24 小時漲幅達 8% 的合約；這是篩選條件，不代表行情沒有幣種。')+'</td></tr>'}
-async function updateIndicators(){const candidates=[...tickers.values()].filter(t=>t.change>=8).sort((a,b)=>b.change-a.change).slice(0,18);for(const t of candidates){try{const [k,oiNow]=await Promise.all([fetch('https://fapi.binance.com/fapi/v1/klines?symbol='+t.s+'&interval=15m&limit=30').then(r=>r.json()),fetch('https://fapi.binance.com/fapi/v1/openInterest?symbol='+t.s).then(r=>r.json())]);if(!Array.isArray(k)||k.length<16)continue;const closes=k.map(x=>+x[4]),g=[],loss=[];for(let i=1;i<closes.length;i++){const d=closes[i]-closes[i-1];g.push(Math.max(0,d));loss.push(Math.max(0,-d))}const ag=g.slice(-14).reduce((a,b)=>a+b,0)/14,al=loss.slice(-14).reduce((a,b)=>a+b,0)/14;const rsi=al===0?100:100-100/(1+ag/al);const momentum=(closes.at(-1)/closes.at(-4)-1)*100;const prev=stats.get(t.s)||{};stats.set(t.s,{rsi,momentum,oi:prev.oi??null,oiValue:oiNow.openInterest||null})}catch(e){}}render()}
-$('refreshBtn').onclick=connect;$('search').oninput=render;$('filter').onchange=render;$('sort').onchange=render;$('clearBtn').onclick=()=>{$('search').value='';render()};
+async function updateIndicators(){
+ const candidates=[...tickers.values()].filter(t=>t.change>=8).sort((a,b)=>b.change-a.change).slice(0,18);
+ let fundingMap=new Map();
+ try{const fr=await fetch('https://fapi.binance.com/fapi/v1/premiumIndex',{cache:'no-store'});if(fr.ok){const fd=await fr.json();if(Array.isArray(fd))fundingMap=new Map(fd.map(x=>[x.symbol,+x.lastFundingRate]))}}catch(e){console.warn('Funding fetch failed',e)}
+ for(const t of candidates){try{
+  const base='https://fapi.binance.com/futures/data/';
+  const urls=[
+   'https://fapi.binance.com/fapi/v1/klines?symbol='+t.s+'&interval=15m&limit=30',
+   base+'openInterestHist?symbol='+t.s+'&period=5m&limit=2',
+   base+'takerlongshortRatio?symbol='+t.s+'&period=5m&limit=2'
+  ];
+  const [k,oiHist,taker]=await Promise.all(urls.map(u=>fetch(u).then(r=>{if(!r.ok)throw new Error('HTTP '+r.status);return r.json()})));
+  if(!Array.isArray(k)||k.length<16)continue;
+  const closes=k.map(x=>+x[4]),g=[],loss=[];
+  for(let i=1;i<closes.length;i++){const d=closes[i]-closes[i-1];g.push(Math.max(0,d));loss.push(Math.max(0,-d))}
+  const ag=g.slice(-14).reduce((a,b)=>a+b,0)/14,al=loss.slice(-14).reduce((a,b)=>a+b,0)/14;
+  const rsi=al===0?100:100-100/(1+ag/al),momentum=(closes.at(-1)/closes.at(-4)-1)*100;
+  let oi=null;if(Array.isArray(oiHist)&&oiHist.length>=2){const first=+oiHist[0].sumOpenInterest,last=+oiHist.at(-1).sumOpenInterest;if(first>0)oi=(last/first-1)*100}
+  let takerRatio=null;if(Array.isArray(taker)&&taker.length)takerRatio=+taker.at(-1).buySellRatio;
+  stats.set(t.s,{rsi,momentum,oi,takerRatio,funding:fundingMap.has(t.s)?fundingMap.get(t.s):null});
+ }catch(e){console.warn('Indicator fetch failed',t.s,e)}}
+ render()
+}$('refreshBtn').onclick=connect;$('search').oninput=render;$('filter').onchange=render;$('sort').onchange=render;$('clearBtn').onclick=()=>{$('search').value='';render()};
 window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();deferredPrompt=e;$('installBtn').hidden=false});$('installBtn').onclick=async()=>{if(!deferredPrompt)return;deferredPrompt.prompt();await deferredPrompt.userChoice;deferredPrompt=null;$('installBtn').hidden=true};
 if('serviceWorker'in navigator)window.addEventListener('load',()=>navigator.serviceWorker.register('./service-worker.js').catch(console.warn));
 connect();restTimer=setInterval(()=>{if(tickers.size===0||Date.now()-lastWsMessage>10000)restFallback()},10000);refreshTimer=setInterval(updateIndicators,90000);setTimeout(updateIndicators,12000);
